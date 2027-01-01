@@ -304,7 +304,7 @@ transfer to NCEDC we repackaged every catalogue into an export prefix:
 | `global/` | `global/` | 227 | 583,482,953 | 359 (22,460) | 14.9 GB |
 | `pacNW/` | `pnw-eqt-2023/` | 373 | 316,189,379 | 406 (20,595) | 6.6 GB |
 | `obs/` | `obs/` | 158 | 104,420,230 | 179 (16,934) | 2.8 GB |
-| `quakescope-2025/` | `quakescope-2025/` | 4,254 | see its `CHECKSUMS.json` | (42,570) | |
+| `quakescope-2025/` | `quakescope-2025/` | 4,254 | 4,376,745,115 | 5,103 (42,570) | 97.7 GB |
 
 Tool: [`scripts/export_compact.py`](scripts/export_compact.py). Lessons, in the
 order we learned them:
