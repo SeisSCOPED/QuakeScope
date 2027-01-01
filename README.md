@@ -290,6 +290,65 @@ which is **not** in the image, so the bare legacy entry point downloads on first
 run. The `work` subcommand campaigns use has its own parser defaulting to
 `jma_wc` and is unaffected.
 
+## Packaging a catalogue for archive transfer (NCEDC, 2026-12)
+
+The live catalogues are written for **producing** picks: thousands of workers
+each append small Parquet files, one per shard and month. That layout is bad
+for **reading**. `western/` alone held 592,117 pick files, and a single-station
+query spent its time listing and opening files, not reading picks. Before the
+transfer to NCEDC we repackaged every catalogue into an export prefix:
+
+| export (`s3://quakescope-picks-2026/_export/ncedc/…`) | source | network-years | picks | files (from) | size |
+|---|---|--:|--:|--:|--:|
+| `westernUS/` | `western/` | 1,421 | 2,193,475,487 | 1,943 (592,117) | 55.2 GB |
+| `global/` | `global/` | 227 | 583,482,953 | 359 (22,460) | 14.9 GB |
+| `pacNW/` | `pnw-eqt-2023/` | 373 | 316,189,379 | 406 (20,595) | 6.6 GB |
+| `obs/` | `obs/` | 158 | 104,420,230 | 179 (16,934) | 2.8 GB |
+| `quakescope-2025/` | `quakescope-2025/` | 4,254 | 4,376,745,115 | 5,103 (42,570) | 97.7 GB |
+
+Tool: [`scripts/export_compact.py`](scripts/export_compact.py). Lessons, in the
+order we learned them:
+
+1. **Copy, never compact in place.** `sb_catalog/src/parquet_compact.py`
+   deletes its inputs and had never run on a real prefix, and bucket versioning
+   was off. The export writes a new prefix and only reads the source; the
+   source stays until the archive confirms receipt. Turn on bucket versioning
+   (with a lifecycle rule expiring noncurrent versions) before any cleanup.
+2. **Partition by network and year, sort by station then time.** Each
+   network-year is read whole, sorted by `(tid, peak)` and written as ~64 MB
+   files with 32k-row row groups. Parquet statistics on `tid` then let a
+   one-station query read one or two row groups. Measured on obs 7D 2014 from
+   a laptop, 3 runs, median:
+
+   | query | live | export |
+   |---|--:|--:|
+   | 1 station, 1 day | 2.7 s | 0.9 s |
+   | 1 station, 1 year | 29.5 s | 0.9 s |
+   | 1 network, 1 month | 4.1 s | 2.8 s |
+
+3. **Verify every partition before calling it done.** After writing, the
+   partition is re-read and its row count and an order-independent content
+   hash over every column must equal the source's; only then is
+   `_checksums/<NET>-<YYYY>.json` written. Verified partitions are skipped on
+   rerun, so an interrupted export resumes. `--finalize` copies
+   `stations.parquet`, `runs/`, `availability/`, `README.json` and
+   `manifests/` (with the `files` list dropped, since names changed), writes
+   `CHECKSUMS.json` with the totals, and refuses if any partition is missing.
+4. **Readers must use pyarrow's S3 filesystem.** With `s3fs` and its default
+   50 MB read blocks, a one-station-day query on the export took 13 s instead
+   of 1 s, because every read pulls a whole block. Use
+   `pyarrow.fs.S3FileSystem(anonymous=True, region="us-east-2")`.
+5. **Run big catalogues in-region.** From a laptop, `quakescope-2025/` (4,254
+   small network-years) took about 13 h, dominated by a fixed few seconds per
+   partition. `western/` ran as one AWS Batch Fargate Spot job in us-east-2
+   (job definition `ncedc_export`, stock Python image, 16 vCPU / 120 GB) in
+   about 5 h for picks plus 4 h to copy 551,789 metadata objects, for a few
+   dollars. The QuakeScope image's fixed `python -m src.picker` entrypoint
+   cannot run other scripts, hence the separate job definition.
+6. **Pick names once.** Renaming an export means copying it again. The
+   transferred names (`westernUS/`, `obs/`, `global/`, `pacNW/`) differ from
+   the production prefixes; the table above is the mapping.
+
 ## Architecture
 
 Two deployment paths are supported, and they differ in more than plumbing:
